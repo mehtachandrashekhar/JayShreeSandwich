@@ -7,7 +7,14 @@ import { CATEGORIES, INITIAL_MENU } from './src/menuData.js';
 const PORT = Number(process.env.PORT || 3001);
 const STORE_FILE = path.join(os.tmpdir(), 'jayshree-sandwich-store.json');
 
-const VALID_ORDER_STATUSES = new Set(['new', 'preparing', 'served', 'completed']);
+const VALID_ORDER_STATUSES = new Set(['new', 'preparing', 'served', 'completed', 'cancelled']);
+const ALLOWED_TRANSITIONS = {
+  new: new Set(['preparing', 'cancelled']),
+  preparing: new Set(['served', 'cancelled']),
+  served: new Set(['completed', 'cancelled']),
+  completed: new Set(),
+  cancelled: new Set()
+};
 const VALID_CUSTOMIZABLE = new Set(['none', 'sandwich', 'vadapav', 'burger', 'pizza', 'puff']);
 const VALID_CATEGORIES = new Set(CATEGORIES.filter((c) => c !== 'All'));
 
@@ -230,7 +237,24 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 400, { error: 'Invalid order status' });
         return;
       }
-      state.orders[idx] = { ...state.orders[idx], status: body.status };
+      const currentOrder = state.orders[idx];
+      if (currentOrder.status === body.status) {
+        sendJson(res, 200, currentOrder);
+        return;
+      }
+      const allowedNext = ALLOWED_TRANSITIONS[currentOrder.status];
+      if (!allowedNext || !allowedNext.has(body.status)) {
+        sendJson(res, 409, {
+          error: `Order is already "${currentOrder.status}" and cannot be changed to "${body.status}".`
+        });
+        return;
+      }
+      const updatedOrder = { ...currentOrder, status: body.status };
+      if (body.status === 'cancelled') {
+        updatedOrder.cancelReason = String(body.cancelReason || 'Cancelled by staff').trim().slice(0, 120) || 'Cancelled by staff';
+        updatedOrder.cancelledAt = Date.now();
+      }
+      state.orders[idx] = updatedOrder;
       persistStore();
       broadcast('orders', state.orders);
       sendJson(res, 200, state.orders[idx]);

@@ -129,7 +129,8 @@ const OrderStatusBadge = ({ status }) => {
     new: { bg: 'bg-amber-100 text-amber-800 border-amber-300', label: 'Order Received', dot: 'bg-amber-500' },
     preparing: { bg: 'bg-blue-100 text-blue-800 border-blue-300', label: 'Preparing', dot: 'bg-blue-500 animate-pulse' },
     served: { bg: 'bg-emerald-100 text-emerald-800 border-emerald-300', label: 'Served', dot: 'bg-emerald-500' },
-    completed: { bg: 'bg-stone-200 text-stone-700 border-stone-300', label: 'Bill Settled', dot: 'bg-stone-500' }
+    completed: { bg: 'bg-stone-200 text-stone-700 border-stone-300', label: 'Bill Settled', dot: 'bg-stone-500' },
+    cancelled: { bg: 'bg-red-100 text-red-800 border-red-300', label: 'Cancelled', dot: 'bg-red-500' }
   };
   const s = styles[status] || styles.new;
   return (
@@ -188,6 +189,75 @@ const QRCodeDisplay = ({ value, size = 180 }) => {
       ) : (
         <div className="animate-pulse bg-stone-100 rounded-md" style={{ width: size, height: size }} />
       )}
+      {/* 7. CANCEL ORDER CONFIRMATION MODAL (STAFF) */}
+      {cancellingOrder && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <form onSubmit={confirmCancelOrder} className="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-2 pb-2 border-b border-stone-100">
+              <div>
+                <h3 className="font-extrabold text-base text-stone-900">
+                  Cancel Table #{cancellingOrder.tableNumber} Order?
+                </h3>
+                <p className="text-xs text-stone-500 mt-0.5">
+                  Token #{cancellingOrder.tokenNumber} • {cancellingOrder.customerName} • ₹{cancellingOrder.totalAmount}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCancellingOrder(null)}
+                className="p-1 bg-stone-100 rounded-full"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <p className="text-xs font-bold text-stone-600 mb-2">Select Reason</p>
+              <div className="flex flex-wrap gap-1.5 mb-2.5">
+                {['Customer requested', 'Item out of stock', 'Duplicate order', 'Kitchen busy'].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setCancelReason(preset)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                      cancelReason === preset
+                        ? 'bg-red-50 border-red-400 text-red-700'
+                        : 'bg-white border-stone-200 text-stone-600 hover:bg-stone-50'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                maxLength={120}
+                required
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="Reason shown to customer..."
+                className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm focus:outline-none focus:border-red-500"
+              />
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setCancellingOrder(null)}
+                className="flex-1 py-2.5 rounded-xl bg-stone-100 text-stone-700 text-xs font-bold"
+              >
+                Keep Order
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold"
+              >
+                Confirm Cancel
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };
@@ -236,6 +306,9 @@ export default function App() {
   const [kitchenNotes, setKitchenNotes] = useState('');
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
   const [orderSuccessModal, setOrderSuccessModal] = useState(null);
+  const [dismissedCancelledIds, setDismissedCancelledIds] = useState(() =>
+    readStoredJson('jayshree_dismissed_cancelled_v1', [])
+  );
 
   // Customization Modal State
   const [customizingItem, setCustomizingItem] = useState(null);
@@ -246,6 +319,8 @@ export default function App() {
 
   // Staff UI State
   const [orderStatusFilter, setOrderStatusFilter] = useState('new');
+  const [cancellingOrder, setCancellingOrder] = useState(null);
+  const [cancelReason, setCancelReason] = useState('Customer requested');
   const [editingMenuId, setEditingMenuId] = useState(null);
   const [editPriceValue, setEditPriceValue] = useState('');
   const [showAddMenuModal, setShowAddMenuModal] = useState(false);
@@ -506,17 +581,32 @@ export default function App() {
   const cartItemCount = useMemo(() => cart.reduce((sum, item) => sum + item.qty, 0), [cart]);
   const cartTotal = useMemo(() => cart.reduce((sum, item) => sum + item.unitPrice * item.qty, 0), [cart]);
 
-  // Active orders for current table (not yet completed/settled)
+  // Active & un-dismissed cancelled orders for current table
   const myTableOrders = useMemo(() => {
-    return orders.filter((o) => Number(o.tableNumber) === Number(tableNumber) && o.status !== 'completed');
-  }, [orders, tableNumber]);
+    return orders.filter(
+      (o) =>
+        Number(o.tableNumber) === Number(tableNumber) &&
+        o.status !== 'completed' &&
+        !(o.status === 'cancelled' && dismissedCancelledIds.includes(o.id))
+    );
+  }, [orders, tableNumber, dismissedCancelledIds]);
+
+  const activeTableBillTotal = useMemo(() => {
+    return myTableOrders
+      .filter((o) => o.status !== 'cancelled')
+      .reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0);
+  }, [myTableOrders]);
 
   const orderCounts = useMemo(() => {
     return {
       new: orders.filter((o) => o.status === 'new').length,
       preparing: orders.filter((o) => o.status === 'preparing').length,
       served: orders.filter((o) => o.status === 'served').length,
-      completed: orders.filter((o) => o.status === 'completed').length
+      completed: orders.filter((o) => o.status === 'completed').length,
+      cancelled: orders.filter((o) => o.status === 'cancelled').length,
+      settledTotal: orders
+        .filter((o) => o.status === 'completed')
+        .reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0)
     };
   }, [orders]);
 
@@ -697,34 +787,76 @@ export default function App() {
     }
   };
 
-  const updateOrderStatus = async (orderId, nextStatus) => {
+  const dismissCancelledOrder = (orderId) => {
+    setDismissedCancelledIds((prev) => {
+      const next = prev.includes(orderId) ? prev : [...prev, orderId];
+      writeStoredJson('jayshree_dismissed_cancelled_v1', next);
+      return next;
+    });
+  };
+
+  const updateOrderStatus = async (orderId, nextStatus, extra = {}) => {
+    const cleanCancelReason =
+      nextStatus === 'cancelled'
+        ? String(extra.cancelReason || 'Cancelled by staff').trim().slice(0, 120) || 'Cancelled by staff'
+        : undefined;
+
     try {
       if (db && user && !orderId.startsWith('local-') && !orderId.startsWith('ord-')) {
-        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'orders', orderId), {
-          status: nextStatus
-        });
+        const patch = { status: nextStatus };
+        if (nextStatus === 'cancelled') {
+          patch.cancelReason = cleanCancelReason;
+          patch.cancelledAt = Date.now();
+        }
+        await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'orders', orderId), patch);
       } else {
-        const nextOrders = orders.map((o) => (o.id === orderId ? { ...o, status: nextStatus } : o));
-        setOrders(nextOrders);
-        broadcastLocalSync('orders', nextOrders);
         if (API_BASE) {
-          await fetch(`${API_BASE}/api/orders/${encodeURIComponent(orderId)}`, {
+          const res = await fetch(`${API_BASE}/api/orders/${encodeURIComponent(orderId)}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ status: nextStatus })
+            body: JSON.stringify({
+              status: nextStatus,
+              ...(nextStatus === 'cancelled' ? { cancelReason: cleanCancelReason } : {})
+            })
           });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data.error || `API ${res.status}`);
+          }
         }
+        const nextOrders = orders.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                status: nextStatus,
+                ...(nextStatus === 'cancelled'
+                  ? { cancelReason: cleanCancelReason, cancelledAt: Date.now() }
+                  : {})
+              }
+            : o
+        );
+        setOrders(nextOrders);
+        broadcastLocalSync('orders', nextOrders);
       }
       const labels = {
         preparing: 'Order moved to Preparing',
         served: 'Order marked as Served',
-        completed: 'Bill settled & order cleared'
+        completed: 'Bill settled & order cleared',
+        cancelled: 'Order cancelled'
       };
-      showToast(labels[nextStatus] || 'Order updated');
+      showToast(labels[nextStatus] || 'Order updated', nextStatus === 'cancelled' ? 'error' : 'success');
     } catch (err) {
       console.error('Status update error:', err);
-      showToast('Failed to update order status', 'error');
+      showToast(err.message || 'Failed to update order status', 'error');
     }
+  };
+
+  const confirmCancelOrder = async (e) => {
+    e.preventDefault();
+    if (!cancellingOrder) return;
+    const target = cancellingOrder;
+    setCancellingOrder(null);
+    await updateOrderStatus(target.id, 'cancelled', { cancelReason });
   };
 
   const toggleItemAvailability = async (item) => {
@@ -997,24 +1129,50 @@ export default function App() {
             <div className="px-4 mt-3">
               <button
                 onClick={() => setIsMyOrdersOpen(true)}
-                className="w-full bg-amber-50 border border-amber-300 rounded-2xl p-3 flex items-center justify-between shadow-sm hover:bg-amber-100/70 transition"
+                className={`w-full border rounded-2xl p-3 flex items-center justify-between shadow-sm transition ${
+                  myTableOrders[0].status === 'cancelled'
+                    ? 'bg-red-50 border-red-300 hover:bg-red-100/70'
+                    : 'bg-amber-50 border-amber-300 hover:bg-amber-100/70'
+                }`}
               >
                 <div className="flex items-center gap-2.5">
-                  <span className="bg-amber-500 text-white p-2 rounded-xl animate-pulse">
-                    <Bell className="w-4 h-4" />
+                  <span
+                    className={`text-white p-2 rounded-xl ${
+                      myTableOrders[0].status === 'cancelled' ? 'bg-red-500' : 'bg-amber-500 animate-pulse'
+                    }`}
+                  >
+                    {myTableOrders[0].status === 'cancelled' ? (
+                      <AlertCircle className="w-4 h-4" />
+                    ) : (
+                      <Bell className="w-4 h-4" />
+                    )}
                   </span>
                   <div className="text-left">
-                    <p className="text-xs font-extrabold text-amber-950">
-                      {myTableOrders.length} Active {myTableOrders.length === 1 ? 'Order' : 'Orders'} on Table #{tableNumber}
+                    <p
+                      className={`text-xs font-extrabold ${
+                        myTableOrders[0].status === 'cancelled' ? 'text-red-950' : 'text-amber-950'
+                      }`}
+                    >
+                      {myTableOrders.length} {myTableOrders.length === 1 ? 'Order' : 'Orders'} on Table #{tableNumber}
                     </p>
-                    <p className="text-[11px] text-amber-800">
+                    <p
+                      className={`text-[11px] ${
+                        myTableOrders[0].status === 'cancelled' ? 'text-red-800' : 'text-amber-800'
+                      }`}
+                    >
                       Latest: Token #{myTableOrders[0].tokenNumber} •{' '}
                       <span className="font-bold uppercase">{myTableOrders[0].status}</span>
                     </p>
                   </div>
                 </div>
-                <span className="text-xs font-bold text-[#E85D04] bg-white px-3 py-1.5 rounded-xl border border-amber-200">
-                  Track Live
+                <span
+                  className={`text-xs font-bold bg-white px-3 py-1.5 rounded-xl border ${
+                    myTableOrders[0].status === 'cancelled'
+                      ? 'text-red-600 border-red-200'
+                      : 'text-[#E85D04] border-amber-200'
+                  }`}
+                >
+                  {myTableOrders[0].status === 'cancelled' ? 'View Details' : 'Track Live'}
                 </span>
               </button>
             </div>
@@ -1215,13 +1373,32 @@ export default function App() {
           {/* STAFF SUB-TAB 1: LIVE KITCHEN / COUNTER ORDERS */}
           {staffTab === 'orders' && (
             <div className="max-w-6xl w-full mx-auto p-4 flex-1">
+              {/* Quick Operational Summary */}
+              <div className="grid grid-cols-3 gap-3 mb-4">
+                <div className="bg-white rounded-2xl p-3 border border-stone-200 shadow-sm">
+                  <p className="text-[11px] font-bold text-stone-500 uppercase">Active Kitchen</p>
+                  <p className="text-xl font-black text-stone-900 mt-0.5">
+                    {orderCounts.new + orderCounts.preparing + orderCounts.served}
+                  </p>
+                </div>
+                <div className="bg-white rounded-2xl p-3 border border-stone-200 shadow-sm">
+                  <p className="text-[11px] font-bold text-stone-500 uppercase">Settled Sales</p>
+                  <p className="text-xl font-black text-emerald-700 mt-0.5">₹{orderCounts.settledTotal}</p>
+                </div>
+                <div className="bg-white rounded-2xl p-3 border border-stone-200 shadow-sm">
+                  <p className="text-[11px] font-bold text-stone-500 uppercase">Cancelled</p>
+                  <p className="text-xl font-black text-red-600 mt-0.5">{orderCounts.cancelled}</p>
+                </div>
+              </div>
+
               {/* Status Filter Tabs */}
               <div className="flex gap-2 overflow-x-auto pb-3 mb-4">
                 {[
                   { id: 'new', label: 'New Orders', count: orderCounts.new, color: 'bg-amber-500' },
                   { id: 'preparing', label: 'Preparing', count: orderCounts.preparing, color: 'bg-blue-500' },
                   { id: 'served', label: 'Served (Unpaid)', count: orderCounts.served, color: 'bg-emerald-500' },
-                  { id: 'completed', label: 'Bill Settled', count: orderCounts.completed, color: 'bg-stone-500' }
+                  { id: 'completed', label: 'Bill Settled', count: orderCounts.completed, color: 'bg-stone-500' },
+                  { id: 'cancelled', label: 'Cancelled', count: orderCounts.cancelled, color: 'bg-red-500' }
                 ].map((tab) => (
                   <button
                     key={tab.id}
@@ -1315,39 +1492,68 @@ export default function App() {
                               {order.kitchenNotes}
                             </div>
                           )}
+
+                          {order.status === 'cancelled' && order.cancelReason && (
+                            <div className="bg-red-50 border border-red-200 rounded-xl p-2.5 text-xs text-red-900">
+                              <span className="font-extrabold">Cancelled: </span>
+                              {order.cancelReason}
+                              {order.cancelledAt ? ` (${formatTime(order.cancelledAt)})` : ''}
+                            </div>
+                          )}
                         </div>
 
                         {/* Ticket Footer & Action */}
                         <div className="bg-stone-50 px-4 py-3 border-t border-stone-200 flex items-center justify-between gap-2">
                           <div>
-                            <p className="text-[10px] uppercase font-bold text-stone-500">Counter Bill</p>
-                            <p className="text-lg font-black text-stone-900">₹{order.totalAmount}</p>
+                            <p className="text-[10px] uppercase font-bold text-stone-500">
+                              {order.status === 'cancelled' ? 'Voided Bill' : 'Counter Bill'}
+                            </p>
+                            <p
+                              className={`text-lg font-black ${
+                                order.status === 'cancelled' ? 'line-through text-stone-400' : 'text-stone-900'
+                              }`}
+                            >
+                              ₹{order.totalAmount}
+                            </p>
                           </div>
 
-                          {order.status === 'new' && (
-                            <button
-                              onClick={() => updateOrderStatus(order.id, 'preparing')}
-                              className="bg-[#E85D04] hover:bg-orange-600 text-white px-4 py-2 rounded-xl text-xs font-extrabold shadow-sm transition"
-                            >
-                              Accept & Prepare
-                            </button>
-                          )}
-                          {order.status === 'preparing' && (
-                            <button
-                              onClick={() => updateOrderStatus(order.id, 'served')}
-                              className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-xs font-extrabold shadow-sm transition"
-                            >
-                              Mark Served
-                            </button>
-                          )}
-                          {order.status === 'served' && (
-                            <button
-                              onClick={() => updateOrderStatus(order.id, 'completed')}
-                              className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-xl text-xs font-extrabold shadow-sm transition"
-                            >
-                              Bill Settled (Clear)
-                            </button>
-                          )}
+                          <div className="flex items-center gap-1.5">
+                            {(order.status === 'new' || order.status === 'preparing' || order.status === 'served') && (
+                              <button
+                                onClick={() => {
+                                  setCancellingOrder(order);
+                                  setCancelReason('Customer requested');
+                                }}
+                                className="bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 px-3 py-2 rounded-xl text-xs font-extrabold transition"
+                              >
+                                Cancel
+                              </button>
+                            )}
+                            {order.status === 'new' && (
+                              <button
+                                onClick={() => updateOrderStatus(order.id, 'preparing')}
+                                className="bg-[#E85D04] hover:bg-orange-600 text-white px-3.5 py-2 rounded-xl text-xs font-extrabold shadow-sm transition"
+                              >
+                                Accept & Prepare
+                              </button>
+                            )}
+                            {order.status === 'preparing' && (
+                              <button
+                                onClick={() => updateOrderStatus(order.id, 'served')}
+                                className="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 rounded-xl text-xs font-extrabold shadow-sm transition"
+                              >
+                                Mark Served
+                              </button>
+                            )}
+                            {order.status === 'served' && (
+                              <button
+                                onClick={() => updateOrderStatus(order.id, 'completed')}
+                                className="bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2 rounded-xl text-xs font-extrabold shadow-sm transition"
+                              >
+                                Bill Settled (Clear)
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     ))}
@@ -1860,28 +2066,55 @@ export default function App() {
               {myTableOrders.length === 0 ? (
                 <p className="text-center text-sm text-stone-500 py-8">No active orders for Table #{tableNumber}.</p>
               ) : (
-                myTableOrders.map((order) => (
-                  <div key={order.id} className="border border-stone-200 rounded-2xl p-4 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="font-black text-sm text-stone-900">Token #{order.tokenNumber}</span>
-                      <OrderStatusBadge status={order.status} />
-                    </div>
-                    <div className="text-xs text-stone-600 space-y-1">
-                      {order.items?.map((it, i) => (
-                        <div key={i} className="flex justify-between">
-                          <span>
-                            {it.qty} × {it.name}
-                          </span>
-                          <span className="font-bold">₹{it.unitPrice * it.qty}</span>
+                <>
+                  {myTableOrders.map((order) => (
+                    <div
+                      key={order.id}
+                      className={`border rounded-2xl p-4 space-y-2.5 ${
+                        order.status === 'cancelled' ? 'border-red-200 bg-red-50/40' : 'border-stone-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-black text-sm text-stone-900">Token #{order.tokenNumber}</span>
+                        <OrderStatusBadge status={order.status} />
+                      </div>
+                      <div className="text-xs text-stone-600 space-y-1">
+                        {order.items?.map((it, i) => (
+                          <div key={i} className="flex justify-between">
+                            <span>
+                              {it.qty} × {it.name}
+                            </span>
+                            <span className="font-bold">₹{it.unitPrice * it.qty}</span>
+                          </div>
+                        ))}
+                      </div>
+                      {order.status === 'cancelled' ? (
+                        <div className="pt-2 border-t border-red-200/70 flex items-center justify-between gap-2">
+                          <p className="text-xs font-semibold text-red-700">
+                            Reason: {order.cancelReason || 'Cancelled by staff'}
+                          </p>
+                          <button
+                            onClick={() => dismissCancelledOrder(order.id)}
+                            className="text-xs font-bold text-red-700 bg-white border border-red-200 px-2.5 py-1 rounded-lg hover:bg-red-50 shrink-0"
+                          >
+                            Dismiss
+                          </button>
                         </div>
-                      ))}
+                      ) : (
+                        <div className="pt-2 border-t border-stone-100 flex justify-between items-center text-xs font-extrabold">
+                          <span className="text-stone-500">Pay at Counter</span>
+                          <span className="text-stone-900 text-sm">₹{order.totalAmount}</span>
+                        </div>
+                      )}
                     </div>
-                    <div className="pt-2 border-t border-stone-100 flex justify-between items-center text-xs font-extrabold">
-                      <span className="text-stone-500">Pay at Counter</span>
-                      <span className="text-stone-900 text-sm">₹{order.totalAmount}</span>
+                  ))}
+                  {activeTableBillTotal > 0 && (
+                    <div className="bg-stone-100 rounded-2xl px-4 py-3 flex justify-between items-center text-xs font-extrabold">
+                      <span className="text-stone-600">Combined Active Counter Bill</span>
+                      <span className="text-stone-900 text-base">₹{activeTableBillTotal}</span>
                     </div>
-                  </div>
-                ))
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -2023,6 +2256,75 @@ export default function App() {
             >
               Save to Live Menu
             </button>
+          </form>
+        </div>
+      )}
+      {/* 7. CANCEL ORDER CONFIRMATION MODAL (STAFF) */}
+      {cancellingOrder && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <form onSubmit={confirmCancelOrder} className="bg-white w-full max-w-sm rounded-3xl p-5 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-2 pb-2 border-b border-stone-100">
+              <div>
+                <h3 className="font-extrabold text-base text-stone-900">
+                  Cancel Table #{cancellingOrder.tableNumber} Order?
+                </h3>
+                <p className="text-xs text-stone-500 mt-0.5">
+                  Token #{cancellingOrder.tokenNumber} • {cancellingOrder.customerName} • ₹{cancellingOrder.totalAmount}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCancellingOrder(null)}
+                className="p-1 bg-stone-100 rounded-full"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <p className="text-xs font-bold text-stone-600 mb-2">Select Reason</p>
+              <div className="flex flex-wrap gap-1.5 mb-2.5">
+                {['Customer requested', 'Item out of stock', 'Duplicate order', 'Kitchen busy'].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setCancelReason(preset)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                      cancelReason === preset
+                        ? 'bg-red-50 border-red-400 text-red-700'
+                        : 'bg-white border-stone-200 text-stone-600 hover:bg-stone-50'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                maxLength={120}
+                required
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="Reason shown to customer..."
+                className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm focus:outline-none focus:border-red-500"
+              />
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setCancellingOrder(null)}
+                className="flex-1 py-2.5 rounded-xl bg-stone-100 text-stone-700 text-xs font-bold"
+              >
+                Keep Order
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold"
+              >
+                Confirm Cancel
+              </button>
+            </div>
           </form>
         </div>
       )}
