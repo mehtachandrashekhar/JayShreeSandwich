@@ -114,11 +114,16 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && pathname === '/api/orders') {
     try {
       const body = await readBody(req);
+      const customerName = String(body.customerName || '').trim();
+      if (!customerName) {
+        sendJson(res, 400, { error: 'Customer name is required' });
+        return;
+      }
       const order = {
         id: body.id || `ord-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         tableNumber: Number(body.tableNumber) || 1,
         tokenNumber: Number(body.tokenNumber) || Math.floor(100 + Math.random() * 900),
-        customerName: String(body.customerName || `Table ${body.tableNumber || 1} Guest`),
+        customerName,
         kitchenNotes: String(body.kitchenNotes || ''),
         items: Array.isArray(body.items) ? body.items : [],
         totalAmount: Number(body.totalAmount) || 0,

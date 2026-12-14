@@ -212,6 +212,7 @@ export default function App() {
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isMyOrdersOpen, setIsMyOrdersOpen] = useState(false);
   const [customerName, setCustomerName] = useState('');
+  const [nameError, setNameError] = useState('');
   const [kitchenNotes, setKitchenNotes] = useState('');
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
   const [orderSuccessModal, setOrderSuccessModal] = useState(null);
@@ -574,13 +575,20 @@ export default function App() {
 
   const placeOrder = async () => {
     if (cart.length === 0 || isPlacingOrder) return;
+    const trimmedName = customerName.trim();
+    if (!trimmedName) {
+      setNameError('Please enter your name to place the order.');
+      showToast('Please enter your name before placing the order', 'error');
+      return;
+    }
+    setNameError('');
     setIsPlacingOrder(true);
 
     const tokenNumber = Math.floor(100 + Math.random() * 900);
     const newOrder = {
       tableNumber: Number(tableNumber),
       tokenNumber,
-      customerName: customerName.trim() || `Table ${tableNumber} Guest`,
+      customerName: trimmedName,
       kitchenNotes: kitchenNotes.trim(),
       items: cart.map(({ name, qty, unitPrice, mods }) => ({ name, qty, unitPrice, mods })),
       totalAmount: cartTotal,
@@ -593,12 +601,6 @@ export default function App() {
         await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'orders'), newOrder);
       } else {
         const localOrder = { id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, ...newOrder };
-        const nextOrders = [localOrder, ...readStoredJson(ORDERS_STORAGE_KEY, orders)].sort(
-          (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
-        );
-        setOrders(nextOrders);
-        broadcastLocalSync('orders', nextOrders);
-
         if (API_BASE) {
           const res = await fetch(`${API_BASE}/api/orders`, {
             method: 'POST',
@@ -607,6 +609,11 @@ export default function App() {
           });
           if (!res.ok) throw new Error(`API ${res.status}`);
         }
+        const nextOrders = [localOrder, ...readStoredJson(ORDERS_STORAGE_KEY, orders)].sort(
+          (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
+        );
+        setOrders(nextOrders);
+        broadcastLocalSync('orders', nextOrders);
       }
       setCart([]);
       setKitchenNotes('');
@@ -1640,17 +1647,28 @@ export default function App() {
                 ))}
               </div>
 
-              {/* Optional Name & Notes */}
+              {/* Customer Name (Required) & Notes */}
               <div className="space-y-3 pt-2 border-t border-stone-100">
                 <div>
-                  <label className="block text-xs font-bold text-stone-600 mb-1">Your Name (Optional)</label>
+                  <label className="block text-xs font-bold text-stone-600 mb-1">
+                    Your Name <span className="text-red-600">*</span>
+                  </label>
                   <input
                     type="text"
+                    required
                     value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="e.g., Rahul"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-stone-200 text-sm focus:outline-none focus:border-[#E85D04]"
+                    onChange={(e) => {
+                      setCustomerName(e.target.value);
+                      if (nameError) setNameError('');
+                    }}
+                    placeholder="Enter your name (required)"
+                    className={`w-full px-3.5 py-2.5 rounded-xl border text-sm focus:outline-none ${
+                      nameError
+                        ? 'border-red-500 bg-red-50/40 focus:border-red-600'
+                        : 'border-stone-200 focus:border-[#E85D04]'
+                    }`}
                   />
+                  {nameError && <p className="text-xs font-semibold text-red-600 mt-1">{nameError}</p>}
                 </div>
                 <div>
                   <label className="block text-xs font-bold text-stone-600 mb-1">Special Kitchen Instructions</label>
