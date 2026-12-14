@@ -817,13 +817,14 @@ export default function App() {
           <header className="bg-stone-900 text-white px-4 pt-4 pb-5 rounded-b-3xl shadow-md">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <div className="flex items-center gap-2">
-                  <span className="bg-[#E85D04] p-1.5 rounded-xl">
-                    <UtensilsCrossed className="w-5 h-5 text-white" />
-                  </span>
-                  <h1 className="text-xl font-extrabold tracking-tight">Jayshree Sandwich</h1>
+                <div className="inline-flex items-center bg-white rounded-2xl px-2.5 py-1.5 shadow-sm max-w-full">
+                  <img
+                    src="/logo.jpg"
+                    alt="Jayshree Sandwich"
+                    className="h-10 sm:h-12 w-auto object-contain"
+                  />
                 </div>
-                <p className="text-xs text-stone-300 mt-1">Ganesh Plaza, Balapir Road, Kadi • Gujarat</p>
+                <p className="text-xs text-stone-300 mt-1.5">Ganesh Plaza, Balapir Road, Kadi • Gujarat</p>
                 <div className="flex items-center gap-2 mt-2">
                   <span className="inline-flex items-center gap-1.5 bg-green-950/80 border border-green-700/60 text-green-300 text-[11px] font-bold px-2 py-0.5 rounded-full">
                     <PureVegIcon size={12} />
@@ -1068,11 +1069,15 @@ export default function App() {
           <header className="bg-stone-900 text-white px-4 py-3.5 shadow-md sticky top-0 z-30 no-print">
             <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
-                <span className="bg-[#E85D04] p-2 rounded-xl">
-                  <ChefHat className="w-5 h-5 text-white" />
-                </span>
+                <div className="bg-white rounded-xl px-2 py-1 shadow-sm shrink-0">
+                  <img
+                    src="/logo.jpg"
+                    alt="Jayshree Sandwich"
+                    className="h-8 w-auto object-contain"
+                  />
+                </div>
                 <div>
-                  <h1 className="font-extrabold text-base leading-tight">Jayshree Sandwich • Staff Console</h1>
+                  <h1 className="font-extrabold text-base leading-tight">Staff Console</h1>
                   <p className="text-[11px] text-stone-400">Live Kitchen Board, Menu Manager & QR Studio</p>
                 </div>
               </div>
@@ -1404,12 +1409,18 @@ export default function App() {
                       className="qr-card-print bg-white rounded-3xl border-2 border-stone-900 overflow-hidden shadow-md flex flex-col items-center text-center"
                     >
                       {/* Card Top Banner */}
-                      <div className="w-full bg-stone-900 text-white py-3.5 px-4">
+                      <div className="w-full bg-stone-900 text-white py-3.5 px-4 flex flex-col items-center">
+                        <div className="bg-white rounded-xl px-2.5 py-1.5 shadow-sm mb-2">
+                          <img
+                            src="/logo.jpg"
+                            alt="Jayshree Sandwich"
+                            className="h-10 w-auto object-contain"
+                          />
+                        </div>
                         <p className="text-[10px] uppercase tracking-widest text-amber-400 font-bold">
                           100% Pure Veg • Kadi
                         </p>
-                        <h3 className="text-lg font-black tracking-tight mt-0.5">Jayshree Sandwich</h3>
-                        <p className="text-[10px] text-stone-300">Ganesh Plaza, Balapir Road</p>
+                        <p className="text-[10px] text-stone-300 mt-0.5">Ganesh Plaza, Balapir Road</p>
                       </div>
 
                       {/* QR Body */}
