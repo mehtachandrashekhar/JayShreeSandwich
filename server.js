@@ -7,23 +7,47 @@ import { CATEGORIES, INITIAL_MENU } from './src/menuData.js';
 const PORT = Number(process.env.PORT || 3001);
 const STORE_FILE = path.join(os.tmpdir(), 'jayshree-sandwich-store.json');
 
+const VALID_ORDER_STATUSES = new Set(['new', 'preparing', 'served', 'completed']);
+const VALID_CUSTOMIZABLE = new Set(['none', 'sandwich', 'vadapav', 'burger', 'pizza', 'puff']);
+const VALID_CATEGORIES = new Set(CATEGORIES.filter((c) => c !== 'All'));
+
+function getIstDateKey(ts = Date.now()) {
+  // IST is UTC+05:30
+  const ist = new Date(ts + 5.5 * 60 * 60 * 1000);
+  return ist.toISOString().slice(0, 10);
+}
+
 function loadStore() {
+  const today = getIstDateKey();
   try {
     if (fs.existsSync(STORE_FILE)) {
       const parsed = JSON.parse(fs.readFileSync(STORE_FILE, 'utf8'));
-      return {
-        orders: Array.isArray(parsed.orders) ? parsed.orders : [],
-        menuItems: Array.isArray(parsed.menuItems) && parsed.menuItems.length > 0 ? parsed.menuItems : [...INITIAL_MENU]
-      };
+      const orders = Array.isArray(parsed.orders) ? parsed.orders : [];
+      const menuItems =
+        Array.isArray(parsed.menuItems) && parsed.menuItems.length > 0 ? parsed.menuItems : [...INITIAL_MENU];
+      const tokenSeq =
+        parsed.tokenSeq && parsed.tokenSeq.date === today && Number.isInteger(parsed.tokenSeq.seq)
+          ? parsed.tokenSeq
+          : { date: today, seq: 100 };
+      return { orders, menuItems, tokenSeq };
     }
   } catch (err) {
     console.error('Failed to load store:', err);
   }
-  return { orders: [], menuItems: [...INITIAL_MENU] };
+  return { orders: [], menuItems: [...INITIAL_MENU], tokenSeq: { date: today, seq: 100 } };
 }
 
 const state = loadStore();
 const sseClients = new Set();
+
+function nextSequentialToken() {
+  const today = getIstDateKey();
+  if (!state.tokenSeq || state.tokenSeq.date !== today) {
+    state.tokenSeq = { date: today, seq: 100 };
+  }
+  state.tokenSeq.seq += 1;
+  return state.tokenSeq.seq;
+}
 
 function persistStore() {
   try {
@@ -94,7 +118,12 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname;
 
   if (req.method === 'GET' && pathname === '/health') {
-    sendJson(res, 200, { ok: true, orders: state.orders.length, menuItems: state.menuItems.length });
+    sendJson(res, 200, {
+      ok: true,
+      orders: state.orders.length,
+      menuItems: state.menuItems.length,
+      tokenSeq: state.tokenSeq
+    });
     return;
   }
 
@@ -114,23 +143,71 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && pathname === '/api/orders') {
     try {
       const body = await readBody(req);
-      const customerName = String(body.customerName || '').trim();
-      if (!customerName) {
-        sendJson(res, 400, { error: 'Customer name is required' });
+
+      const customerName = String(body.customerName || '').trim().slice(0, 40);
+      if (customerName.length < 2) {
+        sendJson(res, 400, { error: 'Customer name must be at least 2 characters.' });
         return;
       }
+
+      const tableNumber = Number(body.tableNumber);
+      if (!Number.isInteger(tableNumber) || tableNumber < 1 || tableNumber > 50) {
+        sendJson(res, 400, { error: 'Table number must be an integer between 1 and 50.' });
+        return;
+      }
+
+      if (!Array.isArray(body.items) || body.items.length === 0) {
+        sendJson(res, 400, { error: 'Order must contain at least one item.' });
+        return;
+      }
+
+      const sanitizedItems = [];
+      let computedTotal = 0;
+      for (const rawItem of body.items) {
+        const name = String(rawItem?.name || '').trim();
+        const qty = Number(rawItem?.qty);
+        const unitPrice = Number(rawItem?.unitPrice);
+        const itemId = rawItem?.itemId ? String(rawItem.itemId) : null;
+        const mods = Array.isArray(rawItem?.mods)
+          ? rawItem.mods.map((m) => String(m).trim()).filter(Boolean).slice(0, 10)
+          : [];
+
+        if (!name || !Number.isInteger(qty) || qty < 1 || qty > 50 || !Number.isFinite(unitPrice) || unitPrice <= 0) {
+          sendJson(res, 400, { error: 'Order contains an invalid item quantity or price.' });
+          return;
+        }
+
+        const matchedMenu = state.menuItems.find((m) => (itemId && m.id === itemId) || m.name === name);
+        if (matchedMenu && matchedMenu.available === false) {
+          sendJson(res, 409, { error: `${matchedMenu.name} is currently Sold Out.` });
+          return;
+        }
+
+        computedTotal += unitPrice * qty;
+        sanitizedItems.push({ itemId, name, qty, unitPrice, mods });
+      }
+
+      const orderId = body.id ? String(body.id) : `ord-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const existing = state.orders.find((o) => o.id === orderId);
+      if (existing) {
+        sendJson(res, 200, existing);
+        return;
+      }
+
+      const tokenNumber = nextSequentialToken();
       const order = {
-        id: body.id || `ord-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-        tableNumber: Number(body.tableNumber) || 1,
-        tokenNumber: Number(body.tokenNumber) || Math.floor(100 + Math.random() * 900),
+        id: orderId,
+        tableNumber,
+        tokenNumber,
         customerName,
-        kitchenNotes: String(body.kitchenNotes || ''),
-        items: Array.isArray(body.items) ? body.items : [],
-        totalAmount: Number(body.totalAmount) || 0,
-        status: body.status || 'new',
+        kitchenNotes: String(body.kitchenNotes || '').trim().slice(0, 200),
+        items: sanitizedItems,
+        totalAmount: computedTotal,
+        status: 'new',
         createdAt: Number(body.createdAt) || Date.now()
       };
-      state.orders = [order, ...state.orders.filter((o) => o.id !== order.id)].slice(0, 500);
+
+      state.orders = [order, ...state.orders].slice(0, 500);
       persistStore();
       broadcast('orders', state.orders);
       sendJson(res, 201, order);
@@ -149,9 +226,11 @@ const server = http.createServer(async (req, res) => {
         sendJson(res, 404, { error: 'Order not found' });
         return;
       }
-      if (body.status) {
-        state.orders[idx] = { ...state.orders[idx], status: body.status };
+      if (!body.status || !VALID_ORDER_STATUSES.has(body.status)) {
+        sendJson(res, 400, { error: 'Invalid order status' });
+        return;
       }
+      state.orders[idx] = { ...state.orders[idx], status: body.status };
       persistStore();
       broadcast('orders', state.orders);
       sendJson(res, 200, state.orders[idx]);
@@ -169,21 +248,40 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST' && pathname === '/api/menu') {
     try {
       const body = await readBody(req);
-      const item = {
-        id: body.id || `custom-${Date.now()}`,
-        name: String(body.name || '').trim(),
-        category: String(body.category || 'Special Sandwiches'),
-        price: Number(body.price) || 0,
-        desc: String(body.desc || 'Freshly prepared at Jayshree Sandwich, Kadi.'),
-        bestseller: Boolean(body.bestseller),
-        customizable: body.customizable || 'sandwich',
-        available: body.available !== false
-      };
-      if (!item.name || item.price <= 0) {
-        sendJson(res, 400, { error: 'Name and positive price required' });
+      const name = String(body.name || '').trim().slice(0, 60);
+      const category = String(body.category || 'Special Sandwiches');
+      const price = Number(body.price);
+      const customizable = VALID_CUSTOMIZABLE.has(body.customizable) ? body.customizable : 'none';
+
+      if (name.length < 2) {
+        sendJson(res, 400, { error: 'Item name must be at least 2 characters.' });
         return;
       }
-      state.menuItems = sortMenu([item, ...state.menuItems.filter((m) => m.id !== item.id)]);
+      if (!VALID_CATEGORIES.has(category)) {
+        sendJson(res, 400, { error: 'Invalid menu category.' });
+        return;
+      }
+      if (!Number.isInteger(price) || price < 1 || price > 10000) {
+        sendJson(res, 400, { error: 'Price must be a whole number between ₹1 and ₹10,000.' });
+        return;
+      }
+      if (state.menuItems.some((m) => m.name.toLowerCase() === name.toLowerCase())) {
+        sendJson(res, 409, { error: `"${name}" already exists in the menu.` });
+        return;
+      }
+
+      const item = {
+        id: body.id ? String(body.id) : `custom-${Date.now()}`,
+        name,
+        category,
+        price,
+        desc: String(body.desc || '').trim().slice(0, 160) || 'Freshly prepared at Jayshree Sandwich, Kadi.',
+        bestseller: Boolean(body.bestseller),
+        customizable,
+        available: body.available !== false
+      };
+
+      state.menuItems = sortMenu([item, ...state.menuItems]);
       persistStore();
       broadcast('menu', state.menuItems);
       sendJson(res, 201, item);
@@ -204,7 +302,14 @@ const server = http.createServer(async (req, res) => {
       }
       const next = { ...state.menuItems[idx] };
       if (typeof body.available === 'boolean') next.available = body.available;
-      if (typeof body.price === 'number' && body.price > 0) next.price = body.price;
+      if (body.price !== undefined) {
+        const parsedPrice = Number(body.price);
+        if (!Number.isInteger(parsedPrice) || parsedPrice < 1 || parsedPrice > 10000) {
+          sendJson(res, 400, { error: 'Price must be a whole number between ₹1 and ₹10,000.' });
+          return;
+        }
+        next.price = parsedPrice;
+      }
       state.menuItems[idx] = next;
       persistStore();
       broadcast('menu', state.menuItems);

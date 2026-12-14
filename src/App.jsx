@@ -56,7 +56,27 @@ const API_BASE =
 
 const ORDERS_STORAGE_KEY = 'jayshree_orders_v1';
 const MENU_STORAGE_KEY = 'jayshree_menu_v1';
+const TOKEN_SEQ_STORAGE_KEY = 'jayshree_token_seq_v1';
 const SYNC_CHANNEL_NAME = 'jayshree_sync_v1';
+
+const getIstDateKey = (ts = Date.now()) => {
+  const ist = new Date(ts + 5.5 * 60 * 60 * 1000);
+  return ist.toISOString().slice(0, 10);
+};
+
+const getNextLocalToken = () => {
+  const today = getIstDateKey();
+  try {
+    const raw = window.localStorage.getItem(TOKEN_SEQ_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    const prevSeq = parsed && parsed.date === today && Number.isInteger(parsed.seq) ? parsed.seq : 100;
+    const nextSeq = prevSeq + 1;
+    window.localStorage.setItem(TOKEN_SEQ_STORAGE_KEY, JSON.stringify({ date: today, seq: nextSeq }));
+    return nextSeq;
+  } catch {
+    return 101;
+  }
+};
 
 const readStoredJson = (key, fallback) => {
   try {
@@ -566,62 +586,97 @@ export default function App() {
   };
 
   const updateCartQty = (cartKey, delta) => {
-    setCart((prev) =>
-      prev
-        .map((c) => (c.cartKey === cartKey ? { ...c, qty: c.qty + delta } : c))
-        .filter((c) => c.qty > 0)
-    );
+    setCart((prev) => {
+      const next = prev
+        .map((c) => (c.cartKey === cartKey ? { ...c, qty: Math.min(50, c.qty + delta) } : c))
+        .filter((c) => c.qty > 0);
+      if (next.length === 0) setIsCartOpen(false);
+      return next;
+    });
   };
 
   const placeOrder = async () => {
     if (cart.length === 0 || isPlacingOrder) return;
     const trimmedName = customerName.trim();
-    if (!trimmedName) {
-      setNameError('Please enter your name to place the order.');
+    if (trimmedName.length < 2) {
+      setNameError('Please enter your name (at least 2 characters).');
       showToast('Please enter your name before placing the order', 'error');
       return;
     }
+
+    const parsedTable = Number(tableNumber);
+    if (!Number.isInteger(parsedTable) || parsedTable < 1 || parsedTable > 50) {
+      showToast('Invalid table number (must be 1–50).', 'error');
+      return;
+    }
+
+    const soldOutItem = cart.find((c) => {
+      const menuMatch = menuItems.find((m) => m.id === c.itemId || m.name === c.name);
+      return menuMatch && menuMatch.available === false;
+    });
+    if (soldOutItem) {
+      showToast(`${soldOutItem.name} is currently Sold Out. Please remove it from your tray.`, 'error');
+      return;
+    }
+
     setNameError('');
     setIsPlacingOrder(true);
 
-    const tokenNumber = Math.floor(100 + Math.random() * 900);
-    const newOrder = {
-      tableNumber: Number(tableNumber),
-      tokenNumber,
-      customerName: trimmedName,
-      kitchenNotes: kitchenNotes.trim(),
-      items: cart.map(({ name, qty, unitPrice, mods }) => ({ name, qty, unitPrice, mods })),
+    const baseOrderPayload = {
+      tableNumber: parsedTable,
+      customerName: trimmedName.slice(0, 40),
+      kitchenNotes: kitchenNotes.trim().slice(0, 200),
+      items: cart.map(({ itemId, name, qty, unitPrice, mods }) => ({ itemId, name, qty, unitPrice, mods })),
       totalAmount: cartTotal,
       status: 'new',
       createdAt: Date.now()
     };
 
     try {
+      let confirmedOrder = null;
+
       if (db && user) {
-        await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'orders'), newOrder);
-      } else {
-        const localOrder = { id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, ...newOrder };
-        if (API_BASE) {
-          const res = await fetch(`${API_BASE}/api/orders`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(localOrder)
-          });
-          if (!res.ok) throw new Error(`API ${res.status}`);
+        const tokenNumber = getNextLocalToken();
+        confirmedOrder = { ...baseOrderPayload, tokenNumber };
+        await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'orders'), confirmedOrder);
+      } else if (API_BASE) {
+        const clientOrderId = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const res = await fetch(`${API_BASE}/api/orders`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: clientOrderId, ...baseOrderPayload })
+        });
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(resData.error || `API ${res.status}`);
         }
-        const nextOrders = [localOrder, ...readStoredJson(ORDERS_STORAGE_KEY, orders)].sort(
+        confirmedOrder = resData;
+        const nextOrders = [confirmedOrder, ...readStoredJson(ORDERS_STORAGE_KEY, orders).filter((o) => o.id !== confirmedOrder.id)].sort(
+          (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
+        );
+        setOrders(nextOrders);
+        broadcastLocalSync('orders', nextOrders);
+      } else {
+        const tokenNumber = getNextLocalToken();
+        confirmedOrder = {
+          id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          ...baseOrderPayload,
+          tokenNumber
+        };
+        const nextOrders = [confirmedOrder, ...readStoredJson(ORDERS_STORAGE_KEY, orders)].sort(
           (a, b) => (b.createdAt || 0) - (a.createdAt || 0)
         );
         setOrders(nextOrders);
         broadcastLocalSync('orders', nextOrders);
       }
+
       setCart([]);
       setKitchenNotes('');
       setIsCartOpen(false);
-      setOrderSuccessModal(newOrder);
+      setOrderSuccessModal(confirmedOrder);
     } catch (err) {
       console.error('Place order error:', err);
-      showToast('Could not place order. Please try again.', 'error');
+      showToast(err.message && err.message !== 'Failed to fetch' ? err.message : 'Could not place order. Please try again.', 'error');
     } finally {
       setIsPlacingOrder(false);
     }
@@ -698,8 +753,12 @@ export default function App() {
   };
 
   const saveItemPrice = async (item) => {
-    const parsed = parseInt(editPriceValue, 10);
-    if (isNaN(parsed) || parsed <= 0) return;
+    const trimmed = String(editPriceValue).trim();
+    const parsed = Number(trimmed);
+    if (!trimmed || !Number.isInteger(parsed) || parsed < 1 || parsed > 10000) {
+      showToast('Enter a valid whole-number price (₹1–₹10,000)', 'error');
+      return;
+    }
     try {
       if (db && user) {
         await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'menu_items', item.id), {
@@ -710,32 +769,46 @@ export default function App() {
         setMenuItems(nextMenu);
         broadcastLocalSync('menu', nextMenu);
         if (API_BASE) {
-          await fetch(`${API_BASE}/api/menu/${encodeURIComponent(item.id)}`, {
+          const res = await fetch(`${API_BASE}/api/menu/${encodeURIComponent(item.id)}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ price: parsed })
           });
+          if (!res.ok) throw new Error(`API ${res.status}`);
         }
       }
       setEditingMenuId(null);
       showToast(`Updated ${item.name} price to ₹${parsed}`);
     } catch (err) {
       console.error('Save price error:', err);
+      showToast('Failed to update price', 'error');
     }
   };
 
   const handleAddNewMenuItem = async (e) => {
     e.preventDefault();
-    const parsedPrice = parseInt(newItemForm.price, 10);
-    if (!newItemForm.name.trim() || isNaN(parsedPrice) || parsedPrice <= 0) return;
+    const trimmedName = newItemForm.name.trim();
+    const parsedPrice = Number(String(newItemForm.price).trim());
+    if (trimmedName.length < 2) {
+      showToast('Item name must be at least 2 characters', 'error');
+      return;
+    }
+    if (!Number.isInteger(parsedPrice) || parsedPrice < 1 || parsedPrice > 10000) {
+      showToast('Price must be a whole number between ₹1 and ₹10,000', 'error');
+      return;
+    }
+    if (menuItems.some((m) => m.name.toLowerCase() === trimmedName.toLowerCase())) {
+      showToast(`"${trimmedName}" already exists in the menu`, 'error');
+      return;
+    }
 
     const id = `custom-${Date.now()}`;
     const itemObj = {
       id,
-      name: newItemForm.name.trim(),
+      name: trimmedName.slice(0, 60),
       category: newItemForm.category,
       price: parsedPrice,
-      desc: newItemForm.desc.trim() || 'Freshly prepared at Jayshree Sandwich, Kadi.',
+      desc: newItemForm.desc.trim().slice(0, 160) || 'Freshly prepared at Jayshree Sandwich, Kadi.',
       bestseller: false,
       customizable: newItemForm.customizable,
       available: true
@@ -745,22 +818,25 @@ export default function App() {
       if (db && user) {
         await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'menu_items', id), itemObj);
       } else {
-        const nextMenu = sortMenuItems([itemObj, ...menuItems]);
-        setMenuItems(nextMenu);
-        broadcastLocalSync('menu', nextMenu);
         if (API_BASE) {
-          await fetch(`${API_BASE}/api/menu`, {
+          const res = await fetch(`${API_BASE}/api/menu`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(itemObj)
           });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || `API ${res.status}`);
         }
+        const nextMenu = sortMenuItems([itemObj, ...menuItems]);
+        setMenuItems(nextMenu);
+        broadcastLocalSync('menu', nextMenu);
       }
       setShowAddMenuModal(false);
       setNewItemForm({ name: '', category: 'Special Sandwiches', price: '', desc: '', customizable: 'sandwich' });
       showToast(`Added ${itemObj.name} to menu`);
     } catch (err) {
       console.error('Add item error:', err);
+      showToast(err.message || 'Failed to add menu item', 'error');
     }
   };
 
@@ -1409,7 +1485,8 @@ export default function App() {
               {/* Printable Burger King-Style Table Tent Cards */}
               <div id="qr-print-area" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
                 {Array.from({ length: tableCount }, (_, i) => i + 1).map((tNum) => {
-                  const qrUrl = `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}table=${tNum}`;
+                  const cleanBase = baseUrl.trim().split('?')[0] || 'https://jayshree-sandwich-kadi.onrender.com';
+                  const qrUrl = `${cleanBase}?table=${tNum}`;
                   return (
                     <div
                       key={tNum}
@@ -1619,32 +1696,46 @@ export default function App() {
             <div className="p-5 overflow-y-auto flex-1 space-y-4">
               {/* Cart Items */}
               <div className="divide-y divide-stone-100">
-                {cart.map((item) => (
-                  <div key={item.cartKey} className="py-3 flex items-center justify-between gap-3">
-                    <div className="flex-1 min-w-0">
-                      <p className="font-bold text-sm text-stone-900">{item.name}</p>
-                      {item.mods.length > 0 && (
-                        <p className="text-[11px] text-stone-500 mt-0.5">{item.mods.join(' • ')}</p>
-                      )}
-                      <p className="text-xs font-extrabold text-stone-700 mt-1">₹{item.unitPrice * item.qty}</p>
+                {cart.map((item) => {
+                  const menuMatch = menuItems.find((m) => m.id === item.itemId || m.name === item.name);
+                  const isSoldOut = menuMatch && menuMatch.available === false;
+                  return (
+                    <div key={item.cartKey} className="py-3 flex items-center justify-between gap-3">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-2">
+                          <p className={`font-bold text-sm ${isSoldOut ? 'line-through text-red-500' : 'text-stone-900'}`}>
+                            {item.name}
+                          </p>
+                          {isSoldOut && (
+                            <span className="text-[10px] font-bold uppercase bg-red-100 text-red-700 px-1.5 py-0.5 rounded">
+                              Sold Out
+                            </span>
+                          )}
+                        </div>
+                        {item.mods.length > 0 && (
+                          <p className="text-[11px] text-stone-500 mt-0.5">{item.mods.join(' • ')}</p>
+                        )}
+                        <p className="text-xs font-extrabold text-stone-700 mt-1">₹{item.unitPrice * item.qty}</p>
+                      </div>
+                      <div className="flex items-center gap-2 bg-stone-100 rounded-xl p-1">
+                        <button
+                          onClick={() => updateCartQty(item.cartKey, -1)}
+                          className="p-1.5 bg-white rounded-lg shadow-sm text-stone-700"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="w-6 text-center text-xs font-black">{item.qty}</span>
+                        <button
+                          onClick={() => updateCartQty(item.cartKey, 1)}
+                          disabled={isSoldOut || item.qty >= 50}
+                          className="p-1.5 bg-white rounded-lg shadow-sm text-[#E85D04] disabled:opacity-40"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2 bg-stone-100 rounded-xl p-1">
-                      <button
-                        onClick={() => updateCartQty(item.cartKey, -1)}
-                        className="p-1.5 bg-white rounded-lg shadow-sm text-stone-700"
-                      >
-                        <Minus className="w-3.5 h-3.5" />
-                      </button>
-                      <span className="w-6 text-center text-xs font-black">{item.qty}</span>
-                      <button
-                        onClick={() => updateCartQty(item.cartKey, 1)}
-                        className="p-1.5 bg-white rounded-lg shadow-sm text-[#E85D04]"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
               {/* Customer Name (Required) & Notes */}
@@ -1656,6 +1747,7 @@ export default function App() {
                   <input
                     type="text"
                     required
+                    maxLength={40}
                     value={customerName}
                     onChange={(e) => {
                       setCustomerName(e.target.value);
@@ -1674,6 +1766,7 @@ export default function App() {
                   <label className="block text-xs font-bold text-stone-600 mb-1">Special Kitchen Instructions</label>
                   <input
                     type="text"
+                    maxLength={200}
                     value={kitchenNotes}
                     onChange={(e) => setKitchenNotes(e.target.value)}
                     placeholder="e.g., Extra green chutney, cut in 4 pieces..."
@@ -1859,6 +1952,8 @@ export default function App() {
               <label className="block text-xs font-bold text-stone-600 mb-1">Item Name</label>
               <input
                 required
+                minLength={2}
+                maxLength={60}
                 type="text"
                 value={newItemForm.name}
                 onChange={(e) => setNewItemForm({ ...newItemForm, name: e.target.value })}
@@ -1887,6 +1982,8 @@ export default function App() {
                   required
                   type="number"
                   min={1}
+                  max={10000}
+                  step={1}
                   value={newItemForm.price}
                   onChange={(e) => setNewItemForm({ ...newItemForm, price: e.target.value })}
                   placeholder="120"
@@ -1895,9 +1992,25 @@ export default function App() {
               </div>
             </div>
             <div>
+              <label className="block text-xs font-bold text-stone-600 mb-1">Customization Options</label>
+              <select
+                value={newItemForm.customizable}
+                onChange={(e) => setNewItemForm({ ...newItemForm, customizable: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm bg-white"
+              >
+                <option value="sandwich">Sandwich (Regular/Grilled, Extra Cheese, Jain, Spice)</option>
+                <option value="vadapav">Vadapav / Dabeli (Oil/Amul Butter, Extra Cheese, Jain, Spice)</option>
+                <option value="burger">Burger (Extra Cheese, Jain, Spice)</option>
+                <option value="pizza">Pizza (Extra Cheese, Jain, Spice)</option>
+                <option value="puff">Puff / Bun (Extra Cheese, Jain, Spice)</option>
+                <option value="none">None (No customization)</option>
+              </select>
+            </div>
+            <div>
               <label className="block text-xs font-bold text-stone-600 mb-1">Short Description</label>
               <input
                 type="text"
+                maxLength={160}
                 value={newItemForm.desc}
                 onChange={(e) => setNewItemForm({ ...newItemForm, desc: e.target.value })}
                 placeholder="Tasty description..."
